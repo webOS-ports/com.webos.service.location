@@ -24,6 +24,8 @@
 
 #include <cstring>
 
+#include <pbnjson.h>
+
 #include "NetworkPositionProvider.h"
 #include "NetworkRequestManager.h"
 
@@ -84,6 +86,25 @@ public:
 
     static void setLastTimeStamp(NetworkPositionProvider& provider, int64_t timestamp) {
         provider.mPositionData.lastTimeStamp = timestamp;
+    }
+
+    // The "data" of a com.webos.service.telephony/getCellInfo reply, as
+    // NetworkData::cellDataCb hands it on, with no Wi-Fi to combine it with.
+    static void cellData(NetworkPositionProvider& provider, const char *data) {
+        provider.Handle_TelephonyNotification(true);
+        provider.mPositionData.cellInfo = g_strdup(data);
+    }
+
+    // The body that would be posted to beaconDB; NULL for none. g_free it.
+    static char *cellQuery(NetworkPositionProvider& provider) {
+        return provider.createCellQuery();
+    }
+
+    // As cellQuery, after getCellInfo told of another cell.
+    static char *cellQueryAfter(NetworkPositionProvider& provider, const char *data) {
+        g_free(provider.mPositionData.cellInfo);
+        provider.mPositionData.cellInfo = g_strdup(data);
+        return provider.createCellQuery();
     }
 
     // An HTTP 200 answer from the geolocation server with |body|, as the
@@ -245,6 +266,67 @@ static void test_fix_from_other_backend_not_reported(void) {
     g_assert_cmpint(callbacks.calls, ==, 0);
 }
 
+
+// What webos-telephonyd's getCellInfo hands over for the Zinwa Q25 on
+// Vodafone NL over EDGE: the registered cell in geolocation-request form.
+static const char kQ25Cell[] =
+        "{\"cellTowers\":[{\"registered\":true,\"radioType\":\"gsm\","
+        "\"mobileCountryCode\":204,\"mobileNetworkCode\":4,"
+        "\"locationAreaCode\":201,\"cellId\":3498}]}";
+
+static const char kOtherCell[] =
+        "{\"cellTowers\":[{\"registered\":true,\"radioType\":\"lte\","
+        "\"mobileCountryCode\":204,\"mobileNetworkCode\":4,"
+        "\"locationAreaCode\":6699,\"cellId\":180154113}]}";
+
+// The registered cell goes to the server as it came, once per cell: the
+// same cell again is nothing new to ask about.
+static void test_cell_query_from_telephony(void) {
+    NetworkPositionProvider provider(NULL);
+    jschema_ref schema = jschema_parse(j_cstr_to_buffer("{}"), DOMOPT_NOOPT, NULL);
+    JSchemaInfo info;
+    jschema_info_init(&info, schema, NULL, NULL);
+
+    NetworkPositionProviderTest::cellData(provider, kQ25Cell);
+    char *body = NetworkPositionProviderTest::cellQuery(provider);
+    g_assert_nonnull(body);
+
+    jvalue_ref parsed = jdom_parse(j_cstr_to_buffer(body), DOMOPT_NOOPT, &info);
+    g_assert_true(jis_object(parsed));
+    jvalue_ref towers = jobject_get(parsed, J_CSTR_TO_BUF("cellTowers"));
+    g_assert_true(jis_array(towers));
+    g_assert_cmpint(jarray_size(towers), ==, 1);
+    jvalue_ref tower = jarray_get(towers, 0);
+    int32_t value = 0;
+    jnumber_get_i32(jobject_get(tower, J_CSTR_TO_BUF("cellId")), &value);
+    g_assert_cmpint(value, ==, 3498);
+    jnumber_get_i32(jobject_get(tower, J_CSTR_TO_BUF("mobileCountryCode")), &value);
+    g_assert_cmpint(value, ==, 204);
+    jnumber_get_i32(jobject_get(tower, J_CSTR_TO_BUF("locationAreaCode")), &value);
+    g_assert_cmpint(value, ==, 201);
+    raw_buffer radio = jstring_get(jobject_get(tower, J_CSTR_TO_BUF("radioType")));
+    g_assert_cmpstr(radio.m_str, ==, "gsm");
+    jstring_free_buffer(radio);
+    j_release(&parsed);
+    g_free(body);
+
+    // the same cell again: nothing to post
+    body = NetworkPositionProviderTest::cellQueryAfter(provider, kQ25Cell);
+    g_assert_null(body);
+
+    // a handover: the new cell
+    body = NetworkPositionProviderTest::cellQueryAfter(provider, kOtherCell);
+    g_assert_nonnull(body);
+    g_assert_nonnull(strstr(body, "180154113"));
+    g_free(body);
+
+    // no cell: nothing
+    body = NetworkPositionProviderTest::cellQueryAfter(provider, "{\"cellTowers\":[]}");
+    g_assert_null(body);
+
+    jschema_release(&schema);
+}
+
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
     // As LocationService::init() does: responses are handed back to the
@@ -258,6 +340,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/network/reply_without_position_is_no_fix", test_reply_without_position_is_no_fix);
     g_test_add_func("/network/position_without_accuracy", test_position_without_accuracy);
     g_test_add_func("/network/fix_from_other_backend_not_reported", test_fix_from_other_backend_not_reported);
+    g_test_add_func("/network/cell_query_from_telephony", test_cell_query_from_telephony);
     int result = g_test_run();
     NetworkRequestManager::getInstance()->deInit();
     return result;

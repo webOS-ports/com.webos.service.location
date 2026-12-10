@@ -253,6 +253,13 @@ public:
      * the engine has been opened, should the network have come first.
      */
     void updateDataNetwork(bool connected, int type);
+
+    /*
+     * A position from the network provider, handed to the engine while it is
+     * searching, as Android injects its network location. Nothing while the
+     * engine is stopped: it gets the last known position when it starts.
+     */
+    void injectNetworkPosition(double latitude, double longitude, double accuracy_m);
     static gboolean gpsTimeoutCb(gpointer userdata);
     static void *gpsThreadProc(void *args);
 

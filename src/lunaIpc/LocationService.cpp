@@ -23,6 +23,7 @@
 #include <LunaLocationServiceUtil.h>
 #include <lunaprefs.h>
 #include "NetworkLocationBackend.h"
+#include "LastKnownPosition.h"
 #include <random>
 
 using namespace std;
@@ -2696,6 +2697,18 @@ void LocationService::getLocationUpdateCb(GeoLocation& location, ErrorCodes errC
         getLocationUpdate_reply(NULL, NULL, errCode, type);
     else
         getLocationUpdate_reply(&pos, &acc, errCode, type);
+
+    /* A cell or Wi-Fi fix while the GNSS engine is still searching tells it
+     * where to look; the stored fix it was started with may be hours old */
+    if (HANDLER_NETWORK == type && ERROR_NONE == errCode && mGPSProvider) {
+        StoredFix fix{};
+
+        fix.valid = true;
+        fix.position = pos;
+        fix.accuracy = acc;
+        if (stored_fix_has_position(fix))
+            mGPSProvider->injectNetworkPosition(pos.latitude, pos.longitude, acc.horizAccuracy);
+    }
 }
 
 /********************************Response to Application layer*********************************************************************/
@@ -3818,6 +3831,64 @@ void LocationService::stopNonSubcription(const char *key) {
     */
 }
 
+/*
+ * A request whose responseTimeout ran out before the engine had a fix is
+ * answered with the last fix, if there is a recent one, rather than an error.
+ *
+ * The fix goes out with its own timestamp and accuracy, so a client can tell
+ * how old it is. A subscription stays as it is and the search goes on: the
+ * first fix comes out to it as it would have without the timeout. The GNSS
+ * engine of the Zinwa Q25 took 67 to 200 seconds for its first fix; clients
+ * asking with a 30 second timeout had an error every time, and the fix that
+ * followed was thrown away with the stopped request.
+ *
+ * Returns whether the request was answered.
+ */
+bool LocationService::answerTimeoutFromLastFix(LSHandle *sh, LSMessage *message, const char *key) {
+    FixSource source;
+    LSError lserror;
+    bool answered = false;
+
+    if (strcmp(key, SUBSC_GET_LOC_UPDATES_GPS_KEY) == 0)
+        source = FIX_SOURCE_GPS;
+    else if (strcmp(key, SUBSC_GET_LOC_UPDATES_NW_KEY) == 0)
+        source = FIX_SOURCE_NETWORK;
+    else if (strcmp(key, SUBSC_GET_LOC_UPDATES_HYBRID_KEY) == 0)
+        source = FIX_SOURCE_HYBRID;
+    else
+        return false;
+
+    StoredFix gpsFix = read_stored_fix(LOCATION_DB_PREF_PATH_GPS);
+    StoredFix networkFix = read_stored_fix(LOCATION_DB_PREF_PATH_NETWORK);
+    const StoredFix *fix = timeout_fallback_fix(source, gpsFix, networkFix, current_time_ms());
+
+    if (!fix)
+        return false;
+
+    jvalue_ref serviceObj = jobject_create();
+    if (jis_null(serviceObj))
+        return false;
+
+    Position pos = fix->position;
+    Accuracy acc = fix->accuracy;
+
+    location_util_form_json_reply(serviceObj, true, LOCATION_SUCCESS);
+    location_util_add_pos_json(serviceObj, &pos);
+    location_util_add_acc_json(serviceObj, &acc);
+
+    LSErrorInit(&lserror);
+    if (LSMessageReply(sh, message, jvalue_tostring_simple(serviceObj), &lserror)) {
+        answered = true;
+        LS_LOG_INFO("timed out, answered with the last %s fix from %" PRId64,
+                    fix == &gpsFix ? "gps" : "network", pos.timestamp);
+    } else {
+        LSErrorPrintAndFree(&lserror);
+    }
+
+    j_release(&serviceObj);
+    return answered;
+}
+
 gboolean LocationService::_TimerCallbackLocationUpdate(void *data) {
     LS_LOG_INFO("======_TimerCallbackLocationUpdate==========");
     char *retString = NULL;
@@ -3842,7 +3913,17 @@ gboolean LocationService::_TimerCallbackLocationUpdate(void *data) {
         return false;
     }
 
-    if (!LSMessageReply(sh, message, retString, &lserror)) {
+    if (answerTimeoutFromLastFix(sh, message, key)) {
+        if (LSMessageIsSubscription(message)) {
+            /* this source is done; the request keeps its timerdata, which
+             * goes with the request, and must not cancel the source again */
+            auto it = m_locUpdate_req_table.find(message);
+            if (it != m_locUpdate_req_table.end())
+                it->second->clearTimerID();
+            return false;
+        }
+        /* a single answer is all a call without subscribe gets: done with it */
+    } else if (!LSMessageReply(sh, message, retString, &lserror)) {
         LSErrorPrintAndFree(&lserror);
     }
 
