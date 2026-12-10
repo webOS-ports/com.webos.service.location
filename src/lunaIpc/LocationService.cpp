@@ -3836,8 +3836,9 @@ void LocationService::stopNonSubcription(const char *key) {
  * answered with the last fix, if there is a recent one, rather than an error.
  *
  * The fix goes out with its own timestamp and accuracy, so a client can tell
- * how old it is. A subscription stays as it is and the search goes on: the
- * first fix comes out to it as it would have without the timeout. The GNSS
+ * how old it is. The search goes on for a subscription either way (see
+ * _TimerCallbackLocationUpdate): its first fix comes out to it as it would
+ * have without the timeout. The GNSS
  * engine of the Zinwa Q25 took 67 to 200 seconds for its first fix; clients
  * asking with a 30 second timeout had an error every time, and the fix that
  * followed was thrown away with the stopped request.
@@ -3913,19 +3914,28 @@ gboolean LocationService::_TimerCallbackLocationUpdate(void *data) {
         return false;
     }
 
-    if (answerTimeoutFromLastFix(sh, message, key)) {
-        if (LSMessageIsSubscription(message)) {
-            /* this source is done; the request keeps its timerdata, which
-             * goes with the request, and must not cancel the source again */
-            auto it = m_locUpdate_req_table.find(message);
-            if (it != m_locUpdate_req_table.end())
-                it->second->clearTimerID();
-            return false;
-        }
-        /* a single answer is all a call without subscribe gets: done with it */
-    } else if (!LSMessageReply(sh, message, retString, &lserror)) {
+    if (!answerTimeoutFromLastFix(sh, message, key) &&
+        !LSMessageReply(sh, message, retString, &lserror)) {
         LSErrorPrintAndFree(&lserror);
     }
+
+    /*
+     * A subscription stays, answered or not, and the engine keeps searching
+     * for it until the client cancels, as Android's GNSS provider keeps
+     * searching until the app removes its request: the first fix still comes
+     * out to it. Stopping here threw away the fix the Q25's engine had a
+     * minute later, and an app that tried again started the search over.
+     */
+    if (LSMessageIsSubscription(message)) {
+        /* this source is done; the request keeps its timerdata, which goes
+         * with the request, and must not cancel the source again */
+        auto it = m_locUpdate_req_table.find(message);
+        if (it != m_locUpdate_req_table.end())
+            it->second->clearTimerID();
+        return false;
+    }
+
+    /* a single answer is all a call without subscribe gets: done with it */
 
     if (!LSSubscriptionAcquire(sh, key, &iter, &lserror)) {
         LSErrorPrintAndFree(&lserror);
