@@ -17,6 +17,7 @@
 
 #include <GPSPositionProvider.h>
 #include <ConnmgrStatus.h>
+#include <LastKnownPosition.h>
 
 using namespace std;
 
@@ -812,6 +813,22 @@ void GPSPositionProvider::disable() {
 bool GPSPositionProvider::processCommand(KGpsCommands gpsCommand,
                                          const char *value) {
     return HandleMessage(gpsCommand, (void *) value);
+}
+
+void GPSPositionProvider::injectNetworkPosition(double latitude, double longitude,
+                                                double accuracy_m) {
+    if (!mEngineStarted)
+        return;
+
+    /* A network fix claims what beaconDB or Google answered; never let it
+     * read as more precise than a cell or Wi-Fi fix can be */
+    if (!(accuracy_m >= AIDING_MIN_UNCERTAINTY_M))
+        accuracy_m = AIDING_MIN_UNCERTAINTY_M;
+
+    if (NYX_ERROR_NONE != mGPSNyxInterface.injectLocation(latitude, longitude, (float) accuracy_m))
+        printf_warning("failed to inject the network position\n");
+    else
+        printf_info("injected a network position, uncertainty %.0f m\n", accuracy_m);
 }
 
 ErrorCodes GPSPositionProvider::requestGpsEngineStart() {

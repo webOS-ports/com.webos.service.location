@@ -247,6 +247,11 @@ public:
             return m_timerID;
         }
 
+        /* The timer has fired, or was removed: nothing left to cancel */
+        void clearTimerID() {
+            m_timerID = 0;
+        }
+
         void updateLatAndLong(double latitude, double longitude) {
             m_lastlat = latitude;
             m_lastlong = longitude;
@@ -490,6 +495,7 @@ public:
     bool LSMessageRemoveReqList(LSMessage *message);
 
     bool removeTimer(LSMessage *message);
+    bool answerTimeoutFromLastFix(LSHandle *sh, LSMessage *message, const char *key);
 
     NetworkPositionProvider *getNwProvider(void) {
         return mNetworkProvider;

@@ -46,6 +46,7 @@ public:
     nyx_error_t injectExtraTime(int64_t utcTime, int64_t timeReference,
             int uncertainty);
     nyx_error_t injectExtraCommand(char* command);
+    nyx_error_t injectLocation(double latitude, double longitude, float uncertainty_m);
     nyx_error_t updateNetworkAvailablity(NetworkInfo *networkInfo);
     nyx_error_t updateNetworkState(bool connected, int type, bool roaming);
     nyx_error_t deleteAidingData();
@@ -74,6 +75,7 @@ public:
     static void gpsXtraDownloadRequestCb(void *user_data);
     static void nfwNotifyCb(nyx_gps_nfw_notification_t *notification, void *user_data);
     void injectSystemTime();
+    void injectLastKnownPosition();
     static void xtraTimeCb(int64_t utcTime, int64_t timeReference, int uncertainty, void *user_data);
     static void xtraDataCb(char *data, int length, void *user_data);
     static gpointer xtraDataDownloadThread(gpointer arg);

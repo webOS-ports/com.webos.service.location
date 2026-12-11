@@ -235,6 +235,15 @@ if(LOCATION_BUILD_TESTS)
     target_link_libraries(test_network_position ${LIBRARIES})
     add_test(NAME network_position COMMAND test_network_position)
 
+    add_executable(test_last_known_position
+        tests/test_last_known_position.cpp
+        tests/test_support.cpp
+        src/utils/LastKnownPosition.cpp
+        src/utils/Gps_stored_data.cpp
+        src/utils/db_util.cpp)
+    target_link_libraries(test_last_known_position ${GLIB2_LDFLAGS} ${LIB2XML_LDFLAGS} ${PMLOGLIB_LDFLAGS} m)
+    add_test(NAME last_known_position COMMAND test_last_known_position)
+
     add_executable(test_network_bssid_log
         tests/test_network_bssid_log.cpp
         tests/test_support.cpp

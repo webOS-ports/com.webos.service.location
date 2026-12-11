@@ -20,6 +20,7 @@
 #include <GPSPositionProvider.h>
 #include <MockLocation.h>
 #include <XtraDownload.h>
+#include <LastKnownPosition.h>
 
 
 nyx_error_t GPSNyxInterface::initialize(void *instance) {
@@ -154,7 +155,12 @@ nyx_error_t GPSNyxInterface::startGPS() {
      */
     injectSystemTime();
 
-    return nyx_gps_start(mNyxGpsSystem);
+    nyx_error_t rc = nyx_gps_start(mNyxGpsSystem);
+
+    if (rc == NYX_ERROR_NONE)
+        injectLastKnownPosition();
+
+    return rc;
 }
 
 nyx_error_t GPSNyxInterface::stopGPS() {
@@ -203,6 +209,42 @@ nyx_error_t GPSNyxInterface::injectExtraTime(int64_t utcTime,
     mDownloadNtpDataStatus = IDLE;
     return nyx_gps_inject_time(mNyxGpsSystem, utcTime, timeReference,
                                uncertainty);
+}
+
+nyx_error_t GPSNyxInterface::injectLocation(double latitude, double longitude,
+                                            float uncertainty_m) {
+    return nyx_gps_inject_location(mNyxGpsSystem, latitude, longitude, uncertainty_m);
+}
+
+/*
+ * Give the engine the last position the service knew as a coarse reference,
+ * as Android does with the fused provider's last location.
+ *
+ * Without one the engine searches every satellite at every Doppler offset: on
+ * the Zinwa Q25 nothing was tracked for the first 45 to 90 seconds even with
+ * valid ephemeris and the time injected, and requests with a 30 second
+ * response timeout failed although the fix followed a minute later. The stock
+ * Android 15 Mind One, the same MT6789 GNSS, had its first fix in 44 seconds
+ * at the same window with Google's location injected.
+ */
+void GPSNyxInterface::injectLastKnownPosition() {
+    StoredFix gpsFix = read_stored_fix(LOCATION_DB_PREF_PATH_GPS);
+    StoredFix networkFix = read_stored_fix(LOCATION_DB_PREF_PATH_NETWORK);
+    const StoredFix *fix = freshest_fix(gpsFix, networkFix);
+    double latitude = 0;
+    double longitude = 0;
+    float uncertainty = 0;
+
+    if (!fix || !aiding_from_fix(*fix, current_time_ms(), &latitude, &longitude, &uncertainty)) {
+        printf_info("no recent position to give the gps engine\n");
+        return;
+    }
+
+    if (NYX_ERROR_NONE != injectLocation(latitude, longitude, uncertainty))
+        printf_warning("failed to inject the last known position\n");
+    else
+        printf_info("injected the last %s position, uncertainty %.0f m, as coarse aiding\n",
+                    fix == &gpsFix ? "gps" : "network", (double) uncertainty);
 }
 
 nyx_error_t GPSNyxInterface::injectExtraCommand(char *command) {
