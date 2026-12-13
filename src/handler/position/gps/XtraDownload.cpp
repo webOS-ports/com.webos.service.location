@@ -47,3 +47,17 @@ bool fetchXtraData(HttpReqTask **task, char *const *servers, int count) {
 
     return false;
 }
+
+XtraFetcher routeXtraRequest(bool alreadyDownloading, bool serviceFetches,
+                             bool (*askModule)(void *ctx), void *ctx) {
+    if (alreadyDownloading)
+        return XtraFetcher::NONE;
+
+    if (serviceFetches)
+        return XtraFetcher::SERVICE;
+
+    if (askModule && askModule(ctx))
+        return XtraFetcher::MODULE;
+
+    return XtraFetcher::SERVICE;
+}
