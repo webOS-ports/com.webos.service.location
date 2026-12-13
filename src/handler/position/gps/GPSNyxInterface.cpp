@@ -643,6 +643,40 @@ void GPSNyxInterface::gpsRequestUtcTimeCb(void *user_data) {
     }
 }
 
+bool GPSNyxInterface::askModuleForXtra(void *ctx) {
+    GPSNyxInterface *gpsNyxInterface = static_cast<GPSNyxInterface *>(ctx);
+    nyx_error_t rc = nyx_gps_download_xtra_data(gpsNyxInterface->mNyxGpsSystem);
+
+    if (NYX_ERROR_NONE != rc) {
+        printf_info("gps module cannot download xtra (error = %d), downloading it here\n", rc);
+        return false;
+    }
+    return true;
+}
+
+void GPSNyxInterface::startXtraDownloadThread(GPSNyxInterface *gpsNyxInterface) {
+    GPSPositionProvider *providerInstance =
+            static_cast<GPSPositionProvider *>(gpsNyxInterface->gpsProviderInstance);
+    GError *error = nullptr;
+
+    /*
+     * Marked before the thread exists, so a second request arriving before
+     * the thread has run does not start a second download.
+     */
+    providerInstance->mDownloadXtraDataStatus = DOWNLOADING;
+
+    GThread *downloadThread = g_thread_try_new("download xtra", xtraDataDownloadThread,
+                                               gpsNyxInterface, &error);
+    if (!downloadThread) {
+        printf_warning("failed to create xtra download thread: %s\n",
+                       error ? error->message : "unknown error");
+        g_clear_error(&error);
+        providerInstance->mDownloadXtraDataStatus = IDLE;
+        return;
+    }
+    g_thread_unref(downloadThread);
+}
+
 void GPSNyxInterface::gpsXtraDownloadRequestCb(void *user_data) {
     GPSNyxInterface *gpsNyxInterface = (GPSNyxInterface *) user_data;
     GPSPositionProvider *providerInstance =
@@ -650,24 +684,17 @@ void GPSNyxInterface::gpsXtraDownloadRequestCb(void *user_data) {
 
     printf_debug("enter gpsXtraDownloadRequestCb\n");
 
-    if (DOWNLOADING == providerInstance->mDownloadXtraDataStatus)
-        return;
-
-    if (gpsNyxInterface->mXtraDefault) {
-	    GThread *downloadThread = g_thread_new("download xtra", xtraDataDownloadThread, user_data);
-	    if (!downloadThread) {
-		    printf_warning("failed to create xtra download thread\n");
-	    }
-	    else
-	    {
-                   g_thread_unref(downloadThread);
-            }
-     }
-    else {
+    switch (routeXtraRequest(DOWNLOADING == providerInstance->mDownloadXtraDataStatus,
+                             gpsNyxInterface->mXtraDefault,
+                             askModuleForXtra, gpsNyxInterface)) {
+    case XtraFetcher::NONE:
+        break;
+    case XtraFetcher::MODULE:
         providerInstance->mDownloadXtraDataStatus = DOWNLOADING;
-
-        if (NYX_ERROR_NONE != nyx_gps_download_xtra_data(gpsNyxInterface->mNyxGpsSystem))
-            printf_warning("failed to request downloading xtra\n");
+        break;
+    case XtraFetcher::SERVICE:
+        startXtraDownloadThread(gpsNyxInterface);
+        break;
     }
 }
 

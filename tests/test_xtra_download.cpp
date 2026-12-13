@@ -5,7 +5,8 @@
 // Tests for fetchXtraData: every XTRA server is tried once at most, so a
 // failure cannot spin, and only a complete 200 with a body is handed on to
 // be injected into the GPS chip. loc_http is replaced here by a table of
-// what each server does.
+// what each server does. And for routeXtraRequest: a request the GPS module
+// cannot serve is downloaded by the service, not dropped.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -196,6 +197,50 @@ static void test_no_task(void) {
     CHECK(gPrepareCalls == 0);
 }
 
+// routeXtraRequest: a stand-in for the GPS module's download call.
+static int gModuleAsked;
+static bool gModuleTakes;
+
+static bool askModule(void *ctx) {
+    CHECK(ctx == &gModuleAsked);
+    gModuleAsked++;
+    return gModuleTakes;
+}
+
+static XtraFetcher route(bool downloading, bool serviceFetches, bool moduleTakes) {
+    gModuleAsked = 0;
+    gModuleTakes = moduleTakes;
+    return routeXtraRequest(downloading, serviceFetches, askModule, &gModuleAsked);
+}
+
+static void test_route_drops_request_while_downloading(void) {
+    CHECK(route(true, false, true) == XtraFetcher::NONE);
+    CHECK(route(true, true, false) == XtraFetcher::NONE);
+    CHECK(gModuleAsked == 0);
+}
+
+static void test_route_service_without_xtra_client(void) {
+    // The service's own downloader is the default: the module is not asked.
+    CHECK(route(false, true, true) == XtraFetcher::SERVICE);
+    CHECK(gModuleAsked == 0);
+}
+
+static void test_route_module_that_takes_it(void) {
+    CHECK(route(false, false, true) == XtraFetcher::MODULE);
+    CHECK(gModuleAsked == 1);
+}
+
+static void test_route_falls_back_when_module_cannot(void) {
+    // The hybris GPS module cannot download XTRA: before, the request was
+    // dropped here and the chip never got its orbit data.
+    CHECK(route(false, false, false) == XtraFetcher::SERVICE);
+    CHECK(gModuleAsked == 1);
+}
+
+static void test_route_without_module_callback(void) {
+    CHECK(routeXtraRequest(false, false, nullptr, nullptr) == XtraFetcher::SERVICE);
+}
+
 int main(void) {
     test_first_server_answers();
     test_prepare_failing_moves_to_next_server();
@@ -206,6 +251,11 @@ int main(void) {
     test_cut_off_transfer_is_not_handed_on();
     test_empty_body_is_not_handed_on();
     test_no_task();
+    test_route_drops_request_while_downloading();
+    test_route_service_without_xtra_client();
+    test_route_module_that_takes_it();
+    test_route_falls_back_when_module_cannot();
+    test_route_without_module_callback();
 
     printf("%s: %d checks, %d failed\n",
            tests_failed ? "FAIL" : "PASS", tests_run, tests_failed);
